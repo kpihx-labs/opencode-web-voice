@@ -40,6 +40,7 @@ type State = {
   interimText: string;
   recognition?: SpeechRecognitionLike;
   button?: HTMLButtonElement;
+  langSelect?: HTMLSelectElement;
   style?: HTMLStyleElement;
   observer?: MutationObserver;
 };
@@ -66,11 +67,20 @@ function main() {
 
 function attachWhenReady() {
   const form = document.querySelector<HTMLElement>(
-    '[data-component="session-composer"], [data-component="session-new-composer"], [data-component="session-prompt-dock"]',
+    '[data-component="prompt-input-v2"], [data-component="session-composer"], [data-component="session-new-composer"], [data-component="session-prompt-dock"]',
   );
   if (!form || form.querySelector("[data-opencode-voice-input]")) return;
 
-  const actions = form.querySelector<HTMLElement>('[data-action="prompt-attach"]')?.parentElement;
+  // OpenCode v1.18.15's served prompt-v2 bundle renders its action/control row as
+  // `div.flex.min-w-0.flex-1.items-center.gap-1`, containing the prompt-attach
+  // control. Keep the legacy prompt-attach parent fallback for older composers.
+  const v2Actions = form.matches('[data-component="prompt-input-v2"]')
+    ? form
+        .querySelector<HTMLElement>('[data-action="prompt-attach"]')
+        ?.closest<HTMLElement>("div.flex.min-w-0.flex-1.items-center.gap-1")
+    : undefined;
+  const actions =
+    v2Actions ?? form.querySelector<HTMLElement>('[data-action="prompt-attach"]')?.parentElement;
   const button = document.createElement("button");
   button.type = "button";
   button.dataset.opencodeVoiceInput = "true";
@@ -86,14 +96,71 @@ function attachWhenReady() {
   `;
   button.addEventListener("click", toggleRecognition);
 
+  const langSelect = document.createElement("select");
+  langSelect.className = "opencode-web-voice-plugin-lang-select";
+  langSelect.title = "Speech recognition language";
+  langSelect.setAttribute("aria-label", "Speech recognition language");
+
+  const options = [
+    { value: "auto", text: "Auto" },
+    { value: "en-US", text: "EN" },
+    { value: "fr-FR", text: "FR" },
+  ];
+
+  const currentSaved = localStorage.getItem("opencodeWebVoiceLang") || "auto";
+
+  options.forEach((opt) => {
+    const o = document.createElement("option");
+    o.value = opt.value;
+    o.textContent = opt.text;
+    if (opt.value === currentSaved) {
+      o.selected = true;
+    }
+    langSelect.appendChild(o);
+  });
+
+  langSelect.addEventListener("change", (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    localStorage.setItem("opencodeWebVoiceLang", val);
+    showStatus(`Speech recognition language set to ${val === "auto" ? "auto-detect" : val}.`);
+  });
+
   if (actions) {
     actions.insertBefore(button, actions.firstChild);
+    actions.insertBefore(langSelect, button.nextSibling);
   } else {
     form.appendChild(button);
+    form.appendChild(langSelect);
   }
 
   state.button = button;
+  state.langSelect = langSelect;
   updateButton();
+}
+
+// Resolve the speech recognition language. Opencode ships <html lang="en">
+// for every user, so document.documentElement.lang would lock recognition
+// to English even for French or other non-English-locale users. Priority:
+//   1. Explicit runtime override: window.__opencodeVoiceLang = "fr-FR"
+//   2. User chosen preference from local storage (if set and not "auto")
+//   3. Browser UI language when it is NOT English (e.g. "fr-FR", "de-DE")
+//   4. Document language, then navigator.language, then "en-US"
+// Example results (with no override or local storage preference set):
+//   navigator.language "fr-FR"  -> "fr-FR"
+//   navigator.language "en-GB"  -> "en"  (document lang, then "en-GB")
+//   navigator.language "de-DE"  -> "de-DE"
+function resolveRecognitionLang(): string {
+  const voiceOverride = (voiceWindow as VoiceWindow & { __opencodeVoiceLang?: string })
+    .__opencodeVoiceLang;
+  if (voiceOverride?.trim()) return voiceOverride.trim();
+
+  const savedLang = localStorage.getItem("opencodeWebVoiceLang");
+  if (savedLang && savedLang !== "auto") return savedLang;
+
+  const navLang = navigator.language;
+  if (navLang && !navLang.toLowerCase().startsWith("en")) return navLang;
+
+  return document.documentElement.lang || navLang || "en-US";
 }
 
 function toggleRecognition() {
@@ -119,7 +186,7 @@ function toggleRecognition() {
   state.recognition = recognition;
   recognition.continuous = true;
   recognition.interimResults = true;
-  recognition.lang = document.documentElement.lang || navigator.language || "en-US";
+  recognition.lang = resolveRecognitionLang();
   recognition.onstart = () => {
     if (state.recognition !== recognition) return;
 
@@ -277,6 +344,31 @@ function injectStyle() {
       background: color-mix(in srgb, currentColor 12%, transparent);
       outline: none;
     }
+    .opencode-web-voice-plugin-lang-select {
+      background: transparent;
+      color: currentColor;
+      border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      height: 24px;
+      padding: 0 4px;
+      margin-left: 6px;
+      cursor: pointer;
+      outline: none;
+      vertical-align: middle;
+      opacity: 0.7;
+      font-family: system-ui, sans-serif;
+    }
+    .opencode-web-voice-plugin-lang-select:hover,
+    .opencode-web-voice-plugin-lang-select:focus-visible {
+      opacity: 1;
+      border-color: currentColor;
+    }
+    .opencode-web-voice-plugin-lang-select option {
+      background: color-mix(in srgb, canvas 92%, black 8%);
+      color: canvastext;
+    }
     .opencode-web-voice-plugin-button.is-listening {
       color: #ef4444;
       opacity: 1;
@@ -327,6 +419,7 @@ function cleanup() {
     state.recognition.stop();
   }
   state.button?.remove();
+  state.langSelect?.remove();
   state.style?.remove();
   state.observer?.disconnect();
   document.querySelector("[data-opencode-voice-status]")?.remove();
