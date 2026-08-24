@@ -228,10 +228,28 @@ function toggleRecognition() {
     if (state.recognition !== recognition) return;
 
     const results = Array.from(event.results);
-    const final = results
-      .filter((result) => result.isFinal)
-      .map((result) => result[0]?.transcript ?? "")
-      .join("");
+    let final = "";
+
+    for (const result of results) {
+      if (!result.isFinal) continue;
+      const transcript = result[0]?.transcript ?? "";
+      const trimmedTranscript = transcript.trim();
+      const trimmedFinal = final.trim();
+
+      // If the new transcript starts with the current accumulated text (common on mobile),
+      // it is a cumulative update, so we replace the accumulator.
+      if (trimmedFinal && trimmedTranscript.toLowerCase().startsWith(trimmedFinal.toLowerCase())) {
+        final = transcript;
+      } else {
+        // Otherwise (desktop or new segment), append it
+        if (final && !final.endsWith(" ") && !transcript.startsWith(" ")) {
+          final += " " + transcript;
+        } else {
+          final += transcript;
+        }
+      }
+    }
+
     const interim = results
       .filter((result) => !result.isFinal)
       .map((result) => result[0]?.transcript ?? "")
