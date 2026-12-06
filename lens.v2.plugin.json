@@ -1,0 +1,5 @@
+{
+  "name": "KpihX Voice (V2 web)",
+  "description": "Floating microphone for the OpenCode 2 web app; inserts Web Speech transcripts into the prompt.",
+  "script": "./web/v2-mic.js"
+}
