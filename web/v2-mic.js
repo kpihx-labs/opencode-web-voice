@@ -262,6 +262,43 @@
     return rect.width > 0 && rect.height > 0
   }
 
+  /**
+   * Independent Voice slot on Rune Web's #composer row. Its geometry uses only
+   * native buttons (agent/model/send) and fixed constants — never the Stream
+   * plugin's DOM, so either plugin can be enabled or disabled alone.
+   */
+  const MODEL_GAP = 10
+  const SLOT_GAP = 8
+  const VOICE_SLOT = 58
+  const STREAM_SLOT = 60
+  const RESERVED = VOICE_SLOT + SLOT_GAP + STREAM_SLOT
+
+  function composerBase(composer) {
+    const model = [...composer.children].find((el) => (el.textContent || "").startsWith("Choose model"))
+    const send = [...composer.children].find(
+      (el) => (el.textContent || "").trim() === "Send" || el.getAttribute("aria-label") === "Send",
+    )
+    let left = model ? model.offsetLeft + model.offsetWidth + MODEL_GAP : 220
+    if (send && left + RESERVED > send.offsetLeft - 6) {
+      left = Math.max(8, send.offsetLeft - 6 - RESERVED)
+    }
+    return left
+  }
+
+  function ensureBarDock(composer) {
+    let dock = composer.querySelector('[data-lens-bar="voice"]')
+    if (!dock) {
+      dock = document.createElement("div")
+      dock.dataset.lensBar = "voice"
+      dock.style.cssText =
+        "position:absolute;top:53px;height:28px;display:flex;align-items:center;gap:4px;pointer-events:auto;z-index:5;color:#a1a1aa"
+      composer.appendChild(dock)
+    }
+    dock.style.width = `${VOICE_SLOT}px`
+    dock.style.left = `${composerBase(composer)}px`
+    return dock
+  }
+
   function findComposerForm() {
     return document.querySelector('form[data-component="composer"]')
   }
@@ -289,6 +326,11 @@
     if (form && isVisibleElement(actions)) {
       return { actions, anchor: actions.querySelector('[data-action="composer-submit"]'), mobile: false }
     }
+    // Rune Web's real bottom bar: #composer holds the native agent/model buttons.
+    const composer = document.getElementById("composer")
+    if (composer && isVisibleElement(composer)) {
+      return { actions: ensureBarDock(composer), anchor: null, mobile: false }
+    }
     return null
   }
 
@@ -310,9 +352,104 @@
     return areas[areas.length - 1]
   }
 
+  /** Rune Web has no editable DOM composer: send the dictation through the API. */
+  async function sendToApi(text) {
+    const stores = [sessionStorage, localStorage]
+    const keys = [
+      "opencode-rune.session-token",
+      "opencode-rune.pending-token",
+      "opencode-rune.signin",
+      "opencode-rune-signin",
+      "opencode-rune-server",
+    ]
+    const candidates = []
+    for (const store of stores) {
+      for (const key of keys) {
+        let raw
+        try {
+          raw = store.getItem(key)
+        } catch {
+          continue
+        }
+        if (!raw) continue
+        try {
+          const parsed = JSON.parse(raw)
+          if (typeof parsed === "string") candidates.push(parsed)
+          else if (parsed && typeof parsed === "object") {
+            for (const value of Object.values(parsed)) if (typeof value === "string") candidates.push(value)
+          }
+        } catch {
+          candidates.push(raw)
+        }
+      }
+    }
+    const auth = (secret) => ({ authorization: `Basic ${btoa(`opencode:${secret}`)}` })
+    let secret = null
+    for (const candidate of [...new Set(candidates.filter((v) => v.length > 8))]) {
+      try {
+        if ((await fetch("/api/info", { headers: auth(candidate) })).ok) {
+          secret = candidate
+          break
+        }
+      } catch {}
+    }
+    if (!secret) {
+      showPill("Session OpenCode introuvable — rouvre le lien de pairing", "error", 3200)
+      return false
+    }
+    let sessionID = ""
+    const match = `${location.pathname}${location.hash}`.match(/\/session\/([^/?#]+)/)
+    if (match) sessionID = decodeURIComponent(match[1])
+    if (!sessionID) {
+      try {
+        const list = await fetch("/api/session?limit=1&order=desc", { headers: auth(secret) })
+        if (list.ok) {
+          const payload = await list.json()
+          sessionID = (Array.isArray(payload) ? payload[0] : payload?.data?.[0])?.id || ""
+        }
+      } catch {}
+    }
+    if (!sessionID) {
+      showPill("Aucune session active pour la dictée", "error", 3200)
+      return false
+    }
+    const headers = { "content-type": "application/json", ...auth(secret) }
+    const url = `/api/session/${encodeURIComponent(sessionID)}/message`
+    try {
+      let res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ parts: [{ type: "text", text }] }),
+      })
+      if (!res.ok) res = await fetch(url, { method: "POST", headers, body: JSON.stringify({ text }) })
+      if (!res.ok) showPill(`Dictée non envoyée (${res.status})`, "error", 3200)
+      return res.ok
+    } catch {
+      showPill("Envoi de la dictée impossible", "error", 3200)
+      return false
+    }
+  }
+
+  /**
+   * Rune Web's real text entry is a hidden 2px textarea. A trusted
+   * execCommand('insertText') on it is consumed by the WASM composer; a plain
+   * value+input event is not.
+   */
+  function insertIntoRune(text) {
+    const field = document.querySelector('textarea[aria-label="Text input"], input[aria-label="Text input"]')
+    if (!field) return sendToApi(text)
+    try {
+      field.removeAttribute("inert")
+      field.style.pointerEvents = "auto"
+      field.focus()
+      if (document.execCommand("insertText", false, text)) return true
+    } catch {}
+    return sendToApi(text)
+  }
+
   function insert(text) {
     const prompt = findPrompt()
-    if (!prompt) return false
+    if (!prompt) return insertIntoRune(text)
     prompt.focus()
     if (prompt.tagName === "TEXTAREA" || prompt.tagName === "INPUT") {
       const proto = prompt.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
