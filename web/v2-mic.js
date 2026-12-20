@@ -18,7 +18,6 @@
   window.__kpihxVoice = true
 
   const BTN_ID = "kpihx-voice"
-  const LANG_BTN_ID = "kpihx-voice-lang-btn"
   const PILL_ID = "kpihx-voice-pill"
   const STYLE_ID = "kpihx-voice-style"
   const LANG_KEY = "kpihx-voice-lang"
@@ -41,7 +40,7 @@
       [data-slot="composer-actions"] {
         gap: 4px;
       }
-      #${BTN_ID}, #${LANG_BTN_ID} {
+      #${BTN_ID} {
         position: relative;
         display: inline-flex;
         align-items: center;
@@ -61,29 +60,11 @@
         height: 28px;
         padding: 6px;
       }
-      #${LANG_BTN_ID} {
-        height: 24px;
-        min-width: 26px;
-        padding: 0 5px;
-        font-family: var(--font-family-mono, ui-monospace, monospace);
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.03em;
-        border-color: var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
-        background: var(--v2-background-bg-layer-02, transparent);
-      }
       #${BTN_ID}[data-kv-mobile="1"] {
         width: 40px;
         height: 40px;
         padding: 8px;
         border-radius: 8px;
-      }
-      #${LANG_BTN_ID}[data-kv-mobile="1"] {
-        height: 32px;
-        min-width: 32px;
-        padding: 0 7px;
-        border-radius: 8px;
-        font-size: 11px;
       }
       [data-lens-bar="voice-phone"] {
         position: fixed;
@@ -106,13 +87,6 @@
         padding: 5px;
         border-radius: 8px;
       }
-      [data-lens-bar="voice-phone"][data-kv-mode="touch"] #${LANG_BTN_ID}[data-kv-mobile="1"] {
-        height: 24px;
-        min-width: 21px;
-        padding: 0 3px;
-        border-radius: 6px;
-        font-size: 9.5px;
-      }
       [data-lens-bar="voice-phone"][data-kv-mode="pill"] {
         background: var(--v2-background-bg-layer-01, rgba(24, 24, 27, 0.92));
         border: 1px solid var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
@@ -129,21 +103,14 @@
         padding: 5px;
         border-radius: 7px;
       }
-      [data-lens-bar="voice-phone"][data-kv-mode="pill"] #${LANG_BTN_ID}[data-kv-mobile="1"] {
-        height: 24px;
-        min-width: 24px;
-        padding: 0 4px;
-        border-radius: 6px;
-        font-size: 9.5px;
-      }
       #${PILL_ID}[data-kv-above-pill="1"] {
         bottom: calc(100% + 46px);
       }
-      #${BTN_ID}:hover, #${LANG_BTN_ID}:hover {
+      #${BTN_ID}:hover {
         color: var(--v2-text-text-base, currentColor);
         background: var(--v2-background-bg-layer-03, rgba(128, 128, 128, 0.14));
       }
-      #${BTN_ID}:focus-visible, #${LANG_BTN_ID}:focus-visible {
+      #${BTN_ID}:focus-visible {
         outline: 2px solid var(--v2-border-border-focus, rgba(118, 153, 254, 0.65));
         outline-offset: 1px;
       }
@@ -251,11 +218,6 @@
 
   const MIC_SVG = `<svg data-slot="icon-svg" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect x="5.75" y="1.75" width="4.5" height="7.5" rx="2.25" stroke="currentColor" stroke-width="1.4"/><path d="M3.25 7.5C3.25 10.1234 5.37665 12.25 8 12.25C10.6234 12.25 12.75 10.1234 12.75 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M8 12.25V14.25M5.75 14.25H10.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`
 
-  const langButton = document.createElement("button")
-  langButton.id = LANG_BTN_ID
-  langButton.type = "button"
-  langButton.setAttribute("data-action", "composer-voice-lang")
-
   const button = document.createElement("button")
   button.id = BTN_ID
   button.type = "button"
@@ -282,9 +244,6 @@
     const label = live ? `Arrêter dictée (${code})` : `Dicter (${code}, Alt+V)`
     button.title = label
     button.setAttribute("aria-label", label)
-    langButton.textContent = code
-    langButton.title = `Langue dictée : ${currentLang} (cliquer pour basculer FR/EN)`
-    langButton.setAttribute("aria-label", `Langue dictée : ${currentLang}`)
     pillLang.textContent = code
   }
 
@@ -645,19 +604,15 @@
 
     if (target.mobile) {
       button.dataset.kvMobile = "1"
-      langButton.dataset.kvMobile = "1"
     } else {
       delete button.dataset.kvMobile
-      delete langButton.dataset.kvMobile
     }
 
-    if (mountedParent !== target.actions || !target.actions.contains(button) || !target.actions.contains(langButton)) {
+    if (mountedParent !== target.actions || !target.actions.contains(button)) {
       const anchor = target.anchor && target.actions.contains(target.anchor) ? target.anchor : null
       if (anchor) {
-        target.actions.insertBefore(langButton, anchor)
         target.actions.insertBefore(button, anchor)
       } else {
-        target.actions.appendChild(langButton)
         target.actions.appendChild(button)
       }
       mountedParent = target.actions
@@ -798,15 +753,6 @@
     }
   }
 
-  langButton.addEventListener("mousedown", (event) => {
-    event.preventDefault()
-  })
-  langButton.addEventListener("click", (event) => {
-    event.preventDefault()
-    event.stopPropagation()
-    switchLanguage()
-  })
-
   pillLang.addEventListener("click", (event) => {
     event.preventDefault()
     event.stopPropagation()
@@ -873,10 +819,8 @@
       records.every(
         (r) =>
           r.target === button ||
-          r.target === langButton ||
           r.target === pill ||
           button.contains(r.target) ||
-          langButton.contains(r.target) ||
           pill.contains(r.target) ||
           (typeof r.target?.closest === "function" && r.target.closest('[data-lens-bar="voice-phone"]')),
       )
