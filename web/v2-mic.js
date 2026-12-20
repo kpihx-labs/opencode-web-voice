@@ -85,6 +85,60 @@
         border-radius: 8px;
         font-size: 11px;
       }
+      [data-lens-bar="voice-phone"] {
+        position: fixed;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 2px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        pointer-events: auto;
+        box-sizing: border-box;
+      }
+      [data-lens-bar="voice-phone"]::-webkit-scrollbar {
+        display: none;
+      }
+      [data-lens-bar="voice-phone"][data-kv-mode="touch"] #${BTN_ID}[data-kv-mobile="1"] {
+        width: 30px;
+        height: 34px;
+        padding: 5px;
+        border-radius: 8px;
+      }
+      [data-lens-bar="voice-phone"][data-kv-mode="touch"] #${LANG_BTN_ID}[data-kv-mobile="1"] {
+        height: 24px;
+        min-width: 21px;
+        padding: 0 3px;
+        border-radius: 6px;
+        font-size: 9.5px;
+      }
+      [data-lens-bar="voice-phone"][data-kv-mode="pill"] {
+        background: var(--v2-background-bg-layer-01, rgba(24, 24, 27, 0.92));
+        border: 1px solid var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
+        border-radius: 10px;
+        box-shadow: var(--v2-elevation-raised, 0 4px 12px rgba(0, 0, 0, 0.24));
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        padding: 2px 3px;
+        gap: 3px;
+      }
+      [data-lens-bar="voice-phone"][data-kv-mode="pill"] #${BTN_ID}[data-kv-mobile="1"] {
+        width: 28px;
+        height: 28px;
+        padding: 5px;
+        border-radius: 7px;
+      }
+      [data-lens-bar="voice-phone"][data-kv-mode="pill"] #${LANG_BTN_ID}[data-kv-mobile="1"] {
+        height: 24px;
+        min-width: 24px;
+        padding: 0 4px;
+        border-radius: 6px;
+        font-size: 9.5px;
+      }
+      #${PILL_ID}[data-kv-above-pill="1"] {
+        bottom: calc(100% + 46px);
+      }
       #${BTN_ID}:hover, #${LANG_BTN_ID}:hover {
         color: var(--v2-text-text-base, currentColor);
         background: var(--v2-background-bg-layer-03, rgba(128, 128, 128, 0.14));
@@ -272,6 +326,97 @@
   const VOICE_SLOT = 58
   const STREAM_SLOT = 60
   const RESERVED = VOICE_SLOT + SLOT_GAP + STREAM_SLOT
+  const PHONE_GAP = 2
+  const PHONE_MIN_AVAIL = 80
+  const PHONE_STREAM_RESERVED = 34
+  const PHONE_PILL_H = 34
+  const PHONE_PILL_GAP = 6
+  const PHONE_PILL_STREAM_RESERVED = 38
+  let phoneDockMode = "none"
+
+  function isPhoneViewport() {
+    return typeof matchMedia === "function" && matchMedia("(pointer: coarse), (max-width: 640px)").matches
+  }
+
+  function isRuneOverlayOpen() {
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
+    for (const d of dialogs) {
+      const r = d.getBoundingClientRect()
+      if (r.width > 120 && r.height > 120) return true
+    }
+    return false
+  }
+
+  function measureRuneTouchGap(compRect) {
+    const vh = window.innerHeight
+    const vw = window.innerWidth
+    const a11yButtons = [...document.querySelectorAll('[data-rune-a11y] button, [data-rune-a11y] [role="button"]')]
+    const barBtns = []
+    for (const el of a11yButtons) {
+      const r = el.getBoundingClientRect()
+      if (r.width >= 32 && r.height >= 36 && r.top >= compRect.bottom - 2 && r.bottom <= vh + 2) {
+        barBtns.push(r)
+      }
+    }
+    if (barBtns.length === 0) return null
+    const mid = vw * 0.6
+    const leftBtns = barBtns.filter((r) => r.left + r.width / 2 < mid)
+    const rightBtns = barBtns.filter((r) => r.left + r.width / 2 >= mid)
+    if (rightBtns.length === 0) return null
+    const left = leftBtns.length ? Math.max(...leftBtns.map((r) => r.right)) + PHONE_GAP : 8
+    const right = Math.min(...rightBtns.map((r) => r.left)) - PHONE_GAP
+    const top = Math.min(...barBtns.map((r) => r.top))
+    const bottom = Math.max(...barBtns.map((r) => r.bottom))
+    const height = Math.max(36, bottom - top)
+    return { left, right, avail: right - left, centerY: (top + bottom) / 2, height }
+  }
+
+  function clearPhoneDock() {
+    phoneDockMode = "none"
+    document.querySelector('[data-lens-bar="voice-phone"]')?.remove()
+    delete pill.dataset.kvAbovePill
+  }
+
+  function ensurePhoneDock(composer) {
+    composer.querySelector('[data-lens-bar="voice"]')?.remove()
+    let dock = document.querySelector('[data-lens-bar="voice-phone"]')
+    if (!dock) {
+      dock = document.createElement("div")
+      dock.dataset.lensBar = "voice-phone"
+      document.body.appendChild(dock)
+    }
+    const compRect = composer.getBoundingClientRect()
+    if (compRect.width === 0 || compRect.height === 0 || isRuneOverlayOpen()) {
+      dock.style.display = "none"
+      return dock
+    }
+    dock.style.display = "flex"
+    const touchGap = measureRuneTouchGap(compRect)
+    if (touchGap && touchGap.avail >= PHONE_MIN_AVAIL) {
+      phoneDockMode = "touch"
+      dock.dataset.kvMode = "touch"
+      const h = Math.min(36, Math.max(30, touchGap.height - 6))
+      const voiceRight = touchGap.right - PHONE_STREAM_RESERVED - PHONE_GAP
+      const voiceW = Math.max(24, Math.round(voiceRight - touchGap.left))
+      dock.style.left = `${Math.round(touchGap.left)}px`
+      dock.style.right = "auto"
+      dock.style.top = `${Math.round(touchGap.centerY - h / 2)}px`
+      dock.style.width = `${voiceW}px`
+      dock.style.height = `${h}px`
+      delete pill.dataset.kvAbovePill
+      return dock
+    }
+    phoneDockMode = "pill"
+    dock.dataset.kvMode = "pill"
+    const rightPx = Math.max(8, Math.round(window.innerWidth - compRect.right)) + PHONE_PILL_STREAM_RESERVED + PHONE_PILL_GAP
+    dock.style.left = "auto"
+    dock.style.right = `${rightPx}px`
+    dock.style.top = `${Math.max(8, Math.round(compRect.top - PHONE_PILL_H - PHONE_PILL_GAP))}px`
+    dock.style.width = "auto"
+    dock.style.height = `${PHONE_PILL_H}px`
+    pill.dataset.kvAbovePill = "1"
+    return dock
+  }
 
   function composerBase(composer) {
     const model = [...composer.children].find((el) => (el.textContent || "").startsWith("Choose model"))
@@ -329,8 +474,13 @@
     // Rune Web's real bottom bar: #composer holds the native agent/model buttons.
     const composer = document.getElementById("composer")
     if (composer && isVisibleElement(composer)) {
+      if (isPhoneViewport()) {
+        return { actions: ensurePhoneDock(composer), anchor: null, mobile: true }
+      }
+      clearPhoneDock()
       return { actions: ensureBarDock(composer), anchor: null, mobile: false }
     }
+    clearPhoneDock()
     return null
   }
 
@@ -481,8 +631,10 @@
     if (!target) return
 
     const form = findComposerForm()
+    const runeComposer = document.getElementById("composer")
     const dock =
       form?.closest('[data-slot="composer-morph"], [data-component="session-composer-dock"]') ||
+      runeComposer ||
       target.actions.closest('[data-slot="composer-morph"], [data-component="session-composer-dock"]') ||
       form?.parentElement ||
       target.actions.parentElement
@@ -646,6 +798,9 @@
     }
   }
 
+  langButton.addEventListener("mousedown", (event) => {
+    event.preventDefault()
+  })
   langButton.addEventListener("click", (event) => {
     event.preventDefault()
     event.stopPropagation()
@@ -664,6 +819,9 @@
     stop()
   })
 
+  button.addEventListener("mousedown", (event) => {
+    event.preventDefault()
+  })
   button.addEventListener("click", (event) => {
     event.preventDefault()
     event.stopPropagation()
@@ -703,6 +861,10 @@
   syncLabels()
   mountControl()
   window.addEventListener("resize", scheduleMount)
+  window.visualViewport?.addEventListener("resize", scheduleMount)
+  window.visualViewport?.addEventListener("scroll", scheduleMount)
+  document.addEventListener("focusin", scheduleMount)
+  document.addEventListener("focusout", scheduleMount)
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) scheduleMount()
   })
@@ -715,7 +877,8 @@
           r.target === pill ||
           button.contains(r.target) ||
           langButton.contains(r.target) ||
-          pill.contains(r.target),
+          pill.contains(r.target) ||
+          (typeof r.target?.closest === "function" && r.target.closest('[data-lens-bar="voice-phone"]')),
       )
     ) {
       return
