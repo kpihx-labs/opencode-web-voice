@@ -1,44 +1,80 @@
 /**
- * KπX Voice — native composer-integrated speech dictation for OpenCode 2 Web.
+ * Web Voice — anchored speech dictation for OpenCode 2 Web.
  *
- * Mounts directly onto the active composer bar on BOTH desktop (`[data-slot="composer-actions"]`)
- * and mobile phone viewports (V2's dedicated mobile bottom bar containing `[data-action="composer-submit"]`),
- * using 100% OpenCode V2 CSS theme variables (light & dark compatible).
- *
- * Key fixes (2026-11-26):
- *   - Safe language switch (`activeSeq` + `teardownRecognition()` + 140ms audio-teardown gap):
- *     switching FR <-> EN mid-dictation no longer lets the old `onend` flip `live=false` or leave
- *     the browser microphone stuck open until page reload.
- *   - Always-accessible compact `FR`/`EN` switch button right beside the mic button AND inside
- *     the live pill (synchronized with `opencode-web-stream` via `kpihx-voice-lang-change`).
- *   - Visible-element mount targeting so buttons appear cleanly on mobile phone viewports.
+ * - Anchors cleanly right above the prompt bar on the far right (both desktop
+ *   and mobile) using a generic flex dock that tracks #composer geometry via
+ *   ResizeObserver, attribute MutationObserver, scroll, and visualViewport.
+ * - Persistent Voice bar workflow (identical in both Hex and Web Speech modes):
+ *     * Main Mic button: opens the bar & starts listening; clicking it again
+ *       closes Voice completely.
+ *     * Bar action button ("Transcribe" while listening / "Dictate" when paused):
+ *       stops listening, transcribes, inserts at the current cursor position in
+ *       the prompt, and keeps the bar open in ready state so you can click
+ *       "Dictate" again to append another segment.
+ * - Default STT engine is local Hex (`/__voice__/stt`), with automatic fallback
+ *   to the browser Web Speech API when Hex is unavailable, and an in-bar
+ *   switcher (`stt:hex` <-> `stt:web`).
  */
 (() => {
-  if (window.__kpihxVoice) return
-  window.__kpihxVoice = true
+  if (window.__opencodeWebVoiceV2) return
+  window.__opencodeWebVoiceV2 = true
 
-  const BTN_ID = "kpihx-voice"
-  const PILL_ID = "kpihx-voice-pill"
-  const STYLE_ID = "kpihx-voice-style"
-  const LANG_KEY = "kpihx-voice-lang"
-  const STREAM_LANG_KEY = "opencodeWebVoiceLang"
-  const LANGS = ["fr-FR", "en-US"]
+  const BTN_ID = "opencode-voice-btn"
+  const PILL_ID = "opencode-voice-pill"
+  const STYLE_ID = "opencode-voice-style"
+  const DOCK_ATTR = "data-opencode-composer-bar"
+  const DOCK_VAL = "top-right"
+  const LANG_KEY = "opencode-voice-lang"
+  const STT_KEY = "opencode-voice-stt-mode"
+  const LANGS = ["auto", "fr-FR", "en-US"]
+  const STT_MODES = ["hex", "web"]
+  const BAR_H = 34
+  const BAR_GAP = 6
+  const PILL_GAP = 6
 
   let currentLang = (() => {
     try {
       const saved = localStorage.getItem(LANG_KEY)
-      return LANGS.includes(saved) ? saved : "fr-FR"
+      return LANGS.includes(saved) ? saved : "auto"
     } catch {
-      return "fr-FR"
+      return "auto"
     }
   })()
+
+  let sttMode = (() => {
+    try {
+      const saved = localStorage.getItem(STT_KEY)
+      return STT_MODES.includes(saved) ? saved : "hex"
+    } catch {
+      return "hex"
+    }
+  })()
+
+  /** null = not yet probed, true/false = server response */
+  let hexAvailable = null
+  let hexProbePromise = null
 
   if (!document.getElementById(STYLE_ID)) {
     const style = document.createElement("style")
     style.id = STYLE_ID
     style.textContent = `
-      [data-slot="composer-actions"] {
+      [${DOCK_ATTR}="${DOCK_VAL}"] {
+        position: fixed;
+        z-index: 25;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
         gap: 4px;
+        height: ${BAR_H}px;
+        padding: 2px 3px;
+        border-radius: 10px;
+        background: var(--v2-background-bg-layer-01, rgba(24, 24, 27, 0.88));
+        border: 1px solid var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
+        box-shadow: var(--v2-elevation-raised, 0 4px 12px rgba(0, 0, 0, 0.22));
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        pointer-events: auto;
+        box-sizing: border-box;
       }
       #${BTN_ID} {
         position: relative;
@@ -46,73 +82,31 @@
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
-        border-radius: 6px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--v2-text-text-muted, currentColor);
-        cursor: pointer;
-        font-family: var(--font-family-text, ui-sans-serif, system-ui, sans-serif);
-        transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
-        -webkit-tap-highlight-color: transparent;
-      }
-      #${BTN_ID} {
-        width: 28px;
-        height: 28px;
-        padding: 6px;
-      }
-      #${BTN_ID}[data-kv-mobile="1"] {
-        width: 40px;
-        height: 40px;
-        padding: 8px;
-        border-radius: 8px;
-      }
-      [data-lens-bar="voice-phone"] {
-        position: fixed;
-        z-index: 20;
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 2px;
-        overflow-x: auto;
-        scrollbar-width: none;
-        pointer-events: auto;
-        box-sizing: border-box;
-      }
-      [data-lens-bar="voice-phone"]::-webkit-scrollbar {
-        display: none;
-      }
-      [data-lens-bar="voice-phone"][data-kv-mode="touch"] #${BTN_ID}[data-kv-mobile="1"] {
-        width: 30px;
-        height: 34px;
-        padding: 5px;
-        border-radius: 8px;
-      }
-      [data-lens-bar="voice-phone"][data-kv-mode="pill"] {
-        background: var(--v2-background-bg-layer-01, rgba(24, 24, 27, 0.92));
-        border: 1px solid var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
-        border-radius: 10px;
-        box-shadow: var(--v2-elevation-raised, 0 4px 12px rgba(0, 0, 0, 0.24));
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
-        padding: 2px 3px;
-        gap: 3px;
-      }
-      [data-lens-bar="voice-phone"][data-kv-mode="pill"] #${BTN_ID}[data-kv-mobile="1"] {
         width: 28px;
         height: 28px;
         padding: 5px;
         border-radius: 7px;
-      }
-      #${PILL_ID}[data-kv-above-pill="1"] {
-        bottom: calc(100% + 46px);
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--v2-text-text-muted, #a1a1aa);
+        cursor: pointer;
+        font-family: var(--font-family-text, ui-sans-serif, system-ui, sans-serif);
+        transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+        -webkit-tap-highlight-color: transparent;
+        order: 1;
       }
       #${BTN_ID}:hover {
-        color: var(--v2-text-text-base, currentColor);
+        color: var(--v2-text-text-base, #f4f4f5);
         background: var(--v2-background-bg-layer-03, rgba(128, 128, 128, 0.14));
       }
       #${BTN_ID}:focus-visible {
         outline: 2px solid var(--v2-border-border-focus, rgba(118, 153, 254, 0.65));
         outline-offset: 1px;
+      }
+      #${BTN_ID}[data-open="1"] {
+        color: var(--v2-text-text-base, #f4f4f5);
+        background: rgba(128, 128, 128, 0.18);
+        border-color: rgba(128, 128, 128, 0.36);
       }
       #${BTN_ID}[data-live="1"] {
         color: #e11d48;
@@ -125,23 +119,25 @@
         inset: -2px;
         border-radius: inherit;
         border: 1.5px solid rgba(225, 29, 72, 0.5);
-        animation: kv-ring 1.4s ease-out infinite;
+        animation: ov-ring 1.4s ease-out infinite;
         pointer-events: none;
       }
-      @keyframes kv-ring {
+      #${BTN_ID}[data-busy="1"] {
+        color: #d97706;
+        background: rgba(217, 119, 6, 0.14);
+        border-color: rgba(217, 119, 6, 0.42);
+      }
+      @keyframes ov-ring {
         0% { transform: scale(0.95); opacity: 0.85; }
         100% { transform: scale(1.2); opacity: 0; }
       }
       #${PILL_ID} {
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: calc(100% + 8px);
-        z-index: 44;
+        position: fixed;
+        z-index: 2147483001;
         display: none;
         align-items: center;
-        gap: 8px;
-        padding: 7px 12px;
+        gap: 6px;
+        padding: 6px 10px;
         border-radius: 12px;
         border: 1px solid var(--v2-border-border-base, var(--v2-border-border-muted, rgba(128, 128, 128, 0.24)));
         background: var(--v2-background-bg-layer-01, var(--v2-background-bg-base, Canvas));
@@ -149,28 +145,37 @@
         font: 400 12.5px/1.35 var(--font-family-text, ui-sans-serif, system-ui, sans-serif);
         box-shadow: var(--v2-elevation-raised, var(--v2-elevation-floating, 0 8px 24px rgba(0, 0, 0, 0.18)));
         pointer-events: auto;
+        box-sizing: border-box;
       }
       #${PILL_ID}[data-visible="1"] {
         display: flex;
       }
-      #${PILL_ID} .kv-dot {
+      #${PILL_ID} .ov-dot {
         width: 7px;
         height: 7px;
         border-radius: 999px;
         flex-shrink: 0;
+        background: #71717a;
+      }
+      #${PILL_ID}[data-kind="live"] .ov-dot {
         background: #e11d48;
-        animation: kv-blink 1s infinite;
+        animation: ov-blink 1s infinite;
       }
-      #${PILL_ID}[data-kind="info"] .kv-dot,
-      #${PILL_ID}[data-kind="error"] .kv-dot {
-        animation: none;
+      #${PILL_ID}[data-kind="busy"] .ov-dot {
         background: #d97706;
+        animation: ov-blink 0.8s infinite;
       }
-      @keyframes kv-blink {
+      #${PILL_ID}[data-kind="error"] .ov-dot {
+        background: #dc2626;
+      }
+      #${PILL_ID}[data-kind="ready"] .ov-dot {
+        background: #22c55e;
+      }
+      @keyframes ov-blink {
         0%, 100% { opacity: 1; }
         50% { opacity: 0.25; }
       }
-      #${PILL_ID} .kv-text {
+      #${PILL_ID} .ov-text {
         flex: 1;
         min-width: 0;
         overflow: hidden;
@@ -178,39 +183,44 @@
         white-space: nowrap;
         color: var(--v2-text-text-base, inherit);
       }
-      #${PILL_ID} .kv-lang {
+      #${PILL_ID} .ov-action {
         flex-shrink: 0;
-        padding: 2px 7px;
+        padding: 3px 9px;
+        border-radius: 7px;
+        border: 1px solid rgba(14, 165, 183, 0.45);
+        background: rgba(14, 165, 183, 0.14);
+        color: var(--v2-text-text-base, inherit);
+        font: 600 11px/1.2 var(--font-family-text, ui-sans-serif, system-ui, sans-serif);
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      #${PILL_ID} .ov-action:hover {
+        background: rgba(14, 165, 183, 0.24);
+      }
+      #${PILL_ID} .ov-action:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      #${PILL_ID} .ov-action[data-mode="inject"] {
+        border-color: rgba(225, 29, 72, 0.45);
+        background: rgba(225, 29, 72, 0.14);
+      }
+      #${PILL_ID} .ov-action[data-mode="inject"]:hover {
+        background: rgba(225, 29, 72, 0.24);
+      }
+      #${PILL_ID} .ov-chip {
+        flex-shrink: 0;
+        padding: 3px 7px;
         border-radius: 6px;
         border: 1px solid var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
         background: var(--v2-background-bg-layer-02, transparent);
         color: var(--v2-text-text-base, inherit);
         font: 600 10.5px/1.2 var(--font-family-mono, ui-monospace, monospace);
         cursor: pointer;
+        touch-action: manipulation;
       }
-      #${PILL_ID} .kv-lang:hover {
+      #${PILL_ID} .ov-chip:hover {
         background: var(--v2-background-bg-layer-03, rgba(128, 128, 128, 0.14));
-      }
-      #${PILL_ID} .kv-stop {
-        flex-shrink: 0;
-        padding: 2px 7px;
-        border-radius: 6px;
-        border: 1px solid var(--v2-border-border-muted, rgba(128, 128, 128, 0.24));
-        background: transparent;
-        color: var(--v2-text-text-muted, inherit);
-        font: 500 11px/1.2 var(--font-family-text, ui-sans-serif, system-ui, sans-serif);
-        cursor: pointer;
-      }
-      #${PILL_ID} .kv-stop:hover {
-        color: #e11d48;
-        border-color: rgba(225, 29, 72, 0.45);
-      }
-      @media (pointer: coarse), (max-width: 640px) {
-        #${PILL_ID} {
-          left: 8px;
-          right: 8px;
-          bottom: calc(100% + 6px);
-        }
       }
     `
     document.head.appendChild(style)
@@ -221,6 +231,7 @@
   const button = document.createElement("button")
   button.id = BTN_ID
   button.type = "button"
+  button.dataset.opencodeVoice = "button"
   button.setAttribute("data-component", "icon-button-v2")
   button.setAttribute("data-size", "normal")
   button.setAttribute("data-variant", "ghost-muted")
@@ -230,72 +241,115 @@
 
   const pill = document.createElement("div")
   pill.id = PILL_ID
-  pill.innerHTML = `<span class="kv-dot"></span><span class="kv-text"></span><button type="button" class="kv-lang" title="Changer de langue"></button><button type="button" class="kv-stop" title="Arrêter la dictée">Stop</button>`
-  const pillText = pill.querySelector(".kv-text")
-  const pillLang = pill.querySelector(".kv-lang")
-  const pillStop = pill.querySelector(".kv-stop")
+  pill.dataset.opencodeVoice = "pill"
+  pill.innerHTML = `<span class="ov-dot"></span><span class="ov-text"></span><button type="button" class="ov-action" data-mode="listen">Dictate</button><button type="button" class="ov-chip ov-stt" title="Switch STT engine"></button><button type="button" class="ov-chip ov-lang" title="Switch language"></button>`
+  const pillText = pill.querySelector(".ov-text")
+  const pillAction = pill.querySelector(".ov-action")
+  const pillStt = pill.querySelector(".ov-stt")
+  const pillLang = pill.querySelector(".ov-lang")
 
   function shortLang(lang) {
-    return lang.slice(0, 2).toUpperCase()
+    return lang === "auto" ? "AUTO" : lang.slice(0, 2).toUpperCase()
   }
 
-  function syncLabels() {
+  /** Web Speech API requires a concrete locale; fall back to fr-FR when set to auto. */
+  function webSpeechLang() {
+    return currentLang === "auto" ? "fr-FR" : currentLang
+  }
+
+  function effectiveSttEngine() {
+    if (sttMode === "web") return "web"
+    if (hexAvailable === false) return "web"
+    return "hex"
+  }
+
+  // ---- State --------------------------------------------------------------
+  // panelOpen: bar is visible (stays open after injecting!)
+  // recording: actively capturing audio / listening
+  // busy: transcribing / injecting in flight
+  let panelOpen = false
+  let recording = false
+  let busy = false
+
+  function syncUI() {
     const code = shortLang(currentLang)
-    const label = live ? `Arrêter dictée (${code})` : `Dicter (${code}, Alt+V)`
-    button.title = label
-    button.setAttribute("aria-label", label)
-    pillLang.textContent = code
-  }
+    const eng = effectiveSttEngine()
+    const sttLabel = sttMode === "hex" && hexAvailable === false ? "stt:web (hex!)" : `stt:${eng}`
+    const btnLabel = panelOpen ? `Close Voice (${eng}, ${code})` : `Open Voice (${eng}, ${code}, Alt+V)`
 
-  let flashTimer
-  function showPill(text, kind = "live", autoHideMs = 0) {
-    clearTimeout(flashTimer)
-    pill.dataset.kind = kind
-    pill.dataset.visible = "1"
-    pillText.textContent = text
-    pillStop.hidden = kind !== "live"
-    if (autoHideMs > 0) {
-      flashTimer = setTimeout(() => {
-        if (!live) hidePill()
-      }, autoHideMs)
+    button.title = btnLabel
+    button.setAttribute("aria-label", btnLabel)
+    button.setAttribute("aria-pressed", panelOpen ? "true" : "false")
+    if (panelOpen) button.dataset.open = "1"
+    else delete button.dataset.open
+    button.dataset.live = recording ? "1" : "0"
+    if (busy) button.dataset.busy = "1"
+    else delete button.dataset.busy
+
+    pillLang.textContent = code
+    pillStt.textContent = sttLabel
+    pillStt.title =
+      sttMode === "hex" && hexAvailable === false
+        ? "Hex unavailable — falling back to Web Speech (click to switch)"
+        : `STT engine: ${eng} (click to switch hex / web)`
+
+    if (busy) {
+      pillAction.disabled = true
+      pillAction.textContent = "…"
+      pillAction.dataset.mode = "busy"
+    } else if (recording) {
+      pillAction.disabled = false
+      pillAction.textContent = "Transcribe"
+      pillAction.title = "Stop listening, transcribe, and insert into prompt"
+      pillAction.dataset.mode = "inject"
+    } else {
+      pillAction.disabled = false
+      pillAction.textContent = "Dictate"
+      pillAction.title = "Start a new dictation"
+      pillAction.dataset.mode = "listen"
+    }
+
+    if (panelOpen) {
+      pill.dataset.visible = "1"
+      positionOverlay()
+    } else {
+      delete pill.dataset.visible
     }
   }
 
-  function hidePill() {
-    clearTimeout(flashTimer)
-    delete pill.dataset.visible
-    pillText.textContent = ""
+  function setBarStatus(text, kind = "ready") {
+    pill.dataset.kind = kind
+    pillText.textContent = text
+    if (panelOpen) {
+      pill.dataset.visible = "1"
+      positionOverlay()
+    }
   }
 
-  function isVisibleElement(el) {
-    if (!(el instanceof HTMLElement)) return false
-    const style = getComputedStyle(el)
-    if (style.display === "none" || style.visibility === "hidden") return false
-    const rect = el.getBoundingClientRect()
-    return rect.width > 0 && rect.height > 0
+  async function probeHex(force = false) {
+    if (!force && hexProbePromise) return hexProbePromise
+    hexProbePromise = (async () => {
+      try {
+        const res = await fetch(`/__voice__/status${force ? "?refresh=1" : ""}`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(2500),
+        })
+        if (!res.ok) {
+          hexAvailable = false
+        } else {
+          const data = await res.json()
+          hexAvailable = Boolean(data?.hexAvailable)
+        }
+      } catch {
+        hexAvailable = false
+      }
+      syncUI()
+      return hexAvailable
+    })()
+    return hexProbePromise
   }
 
-  /**
-   * Independent Voice slot on Rune Web's #composer row. Its geometry uses only
-   * native buttons (agent/model/send) and fixed constants — never the Stream
-   * plugin's DOM, so either plugin can be enabled or disabled alone.
-   */
-  const MODEL_GAP = 10
-  const SLOT_GAP = 8
-  const VOICE_SLOT = 58
-  const STREAM_SLOT = 60
-  const RESERVED = VOICE_SLOT + SLOT_GAP + STREAM_SLOT
-  const PHONE_GAP = 2
-  const PHONE_MIN_AVAIL = 80
-  const PHONE_STREAM_RESERVED = 34
-  const PHONE_PILL_H = 34
-  const PHONE_PILL_GAP = 6
-  const PHONE_PILL_STREAM_RESERVED = 38
-  let phoneDockMode = "none"
-
-  function isPhoneViewport() {
-    return typeof matchMedia === "function" && matchMedia("(pointer: coarse), (max-width: 640px)").matches
-  }
+  // ---- Anchoring above composer (far right) -------------------------------
 
   function isRuneOverlayOpen() {
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
@@ -306,145 +360,107 @@
     return false
   }
 
-  function measureRuneTouchGap(compRect) {
-    const vh = window.innerHeight
-    const vw = window.innerWidth
-    const a11yButtons = [...document.querySelectorAll('[data-rune-a11y] button, [data-rune-a11y] [role="button"]')]
-    const barBtns = []
-    for (const el of a11yButtons) {
-      const r = el.getBoundingClientRect()
-      if (r.width >= 32 && r.height >= 36 && r.top >= compRect.bottom - 2 && r.bottom <= vh + 2) {
-        barBtns.push(r)
-      }
-    }
-    if (barBtns.length === 0) return null
-    const mid = vw * 0.6
-    const leftBtns = barBtns.filter((r) => r.left + r.width / 2 < mid)
-    const rightBtns = barBtns.filter((r) => r.left + r.width / 2 >= mid)
-    if (rightBtns.length === 0) return null
-    const left = leftBtns.length ? Math.max(...leftBtns.map((r) => r.right)) + PHONE_GAP : 8
-    const right = Math.min(...rightBtns.map((r) => r.left)) - PHONE_GAP
-    const top = Math.min(...barBtns.map((r) => r.top))
-    const bottom = Math.max(...barBtns.map((r) => r.bottom))
-    const height = Math.max(36, bottom - top)
-    return { left, right, avail: right - left, centerY: (top + bottom) / 2, height }
+  function findComposerElement() {
+    const rune = document.getElementById("composer")
+    if (rune) return rune
+    return document.querySelector(
+      'form[data-component="composer"], [data-component="prompt-input-v2"], [data-component="session-composer"], [data-component="session-new-composer"], [data-component="session-prompt-dock"], [data-component="prompt-input"]',
+    )
   }
 
-  function clearPhoneDock() {
-    phoneDockMode = "none"
-    document.querySelector('[data-lens-bar="voice-phone"]')?.remove()
-    delete pill.dataset.kvAbovePill
+  function setStyleIfChanged(el, prop, value) {
+    if (el.style[prop] !== value) el.style[prop] = value
   }
 
-  function ensurePhoneDock(composer) {
-    composer.querySelector('[data-lens-bar="voice"]')?.remove()
-    let dock = document.querySelector('[data-lens-bar="voice-phone"]')
+  function ensureDock() {
+    let dock = document.querySelector(`[${DOCK_ATTR}="${DOCK_VAL}"]`)
     if (!dock) {
       dock = document.createElement("div")
-      dock.dataset.lensBar = "voice-phone"
+      dock.setAttribute(DOCK_ATTR, DOCK_VAL)
       document.body.appendChild(dock)
     }
-    const compRect = composer.getBoundingClientRect()
-    if (compRect.width === 0 || compRect.height === 0 || isRuneOverlayOpen()) {
-      dock.style.display = "none"
-      return dock
+    if (!dock.contains(button)) {
+      dock.appendChild(button)
     }
-    dock.style.display = "flex"
-    const touchGap = measureRuneTouchGap(compRect)
-    if (touchGap && touchGap.avail >= PHONE_MIN_AVAIL) {
-      phoneDockMode = "touch"
-      dock.dataset.kvMode = "touch"
-      const h = Math.min(36, Math.max(30, touchGap.height - 6))
-      const voiceRight = touchGap.right - PHONE_STREAM_RESERVED - PHONE_GAP
-      const voiceW = Math.max(24, Math.round(voiceRight - touchGap.left))
-      dock.style.left = `${Math.round(touchGap.left)}px`
-      dock.style.right = "auto"
-      dock.style.top = `${Math.round(touchGap.centerY - h / 2)}px`
-      dock.style.width = `${voiceW}px`
-      dock.style.height = `${h}px`
-      delete pill.dataset.kvAbovePill
-      return dock
+    if (!document.body.contains(pill)) {
+      document.body.appendChild(pill)
     }
-    phoneDockMode = "pill"
-    dock.dataset.kvMode = "pill"
-    const rightPx = Math.max(8, Math.round(window.innerWidth - compRect.right)) + PHONE_PILL_STREAM_RESERVED + PHONE_PILL_GAP
-    dock.style.left = "auto"
-    dock.style.right = `${rightPx}px`
-    dock.style.top = `${Math.max(8, Math.round(compRect.top - PHONE_PILL_H - PHONE_PILL_GAP))}px`
-    dock.style.width = "auto"
-    dock.style.height = `${PHONE_PILL_H}px`
-    pill.dataset.kvAbovePill = "1"
     return dock
   }
 
-  function composerBase(composer) {
-    const model = [...composer.children].find((el) => (el.textContent || "").startsWith("Choose model"))
-    const send = [...composer.children].find(
-      (el) => (el.textContent || "").trim() === "Send" || el.getAttribute("aria-label") === "Send",
+  let observedComposer = null
+  let composerResizeObserver = null
+  let composerAttrObserver = null
+
+  function bindComposerObservers(composer) {
+    if (observedComposer === composer) return
+    composerResizeObserver?.disconnect()
+    composerAttrObserver?.disconnect()
+    observedComposer = composer
+    if (!composer) return
+    if (typeof ResizeObserver === "function") {
+      composerResizeObserver = new ResizeObserver(() => schedulePosition())
+      composerResizeObserver.observe(composer)
+    }
+    composerAttrObserver = new MutationObserver(() => schedulePosition())
+    composerAttrObserver.observe(composer, { attributes: true, attributeFilter: ["style", "class"] })
+  }
+
+  function positionOverlay() {
+    const composer = findComposerElement()
+    bindComposerObservers(composer)
+    const dock = ensureDock()
+    if (!composer) {
+      setStyleIfChanged(dock, "display", "none")
+      return
+    }
+    const rect = composer.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0 || isRuneOverlayOpen()) {
+      setStyleIfChanged(dock, "display", "none")
+      return
+    }
+    const vw = document.documentElement.clientWidth || window.innerWidth
+    const vh = window.innerHeight
+    const rightPx = Math.max(8, Math.round(vw - rect.right))
+    const topPx = Math.max(8, Math.round(rect.top - BAR_H - BAR_GAP))
+
+    setStyleIfChanged(dock, "display", "flex")
+    setStyleIfChanged(dock, "left", "auto")
+    setStyleIfChanged(dock, "right", `${rightPx}px`)
+    setStyleIfChanged(dock, "top", `${topPx}px`)
+
+    if (pill.dataset.visible === "1") {
+      const isNarrow = vw <= 640
+      const pillLeft = isNarrow ? 8 : Math.max(8, Math.round(rect.left))
+      const pillRight = isNarrow ? 8 : Math.max(8, Math.round(vw - rect.right))
+      const pillBottom = Math.max(8, Math.round(vh - topPx + PILL_GAP))
+      setStyleIfChanged(pill, "left", `${pillLeft}px`)
+      setStyleIfChanged(pill, "right", `${pillRight}px`)
+      setStyleIfChanged(pill, "bottom", `${pillBottom}px`)
+      setStyleIfChanged(pill, "top", "auto")
+    }
+  }
+
+  // ---- Reliable prompt insertion (Rune Web + classic DOM) -----------------
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  function findRuneTextField() {
+    // OpenCode 2 (Rune Web) uses a non-inert textarea[aria-label="Prompt"].
+    const exact =
+      document.querySelector('textarea[aria-label="Prompt"]:not([inert])') ||
+      document.querySelector('textarea[aria-label="Text input"]:not([inert])') ||
+      document.querySelector("[data-rune-a11y] textarea:not([inert])")
+    if (exact) return exact
+    const all = [...document.querySelectorAll("textarea:not([inert])")].filter(
+      (el) => !el.closest("[data-opencode-voice]") && !el.closest("[data-opencode-stream]"),
     )
-    let left = model ? model.offsetLeft + model.offsetWidth + MODEL_GAP : 220
-    if (send && left + RESERVED > send.offsetLeft - 6) {
-      left = Math.max(8, send.offsetLeft - 6 - RESERVED)
-    }
-    return left
+    if (all.length > 0) return all[all.length - 1]
+    return document.querySelector('textarea[aria-label="Prompt"], textarea[aria-label="Text input"]')
   }
 
-  function ensureBarDock(composer) {
-    let dock = composer.querySelector('[data-lens-bar="voice"]')
-    if (!dock) {
-      dock = document.createElement("div")
-      dock.dataset.lensBar = "voice"
-      dock.style.cssText =
-        "position:absolute;top:53px;height:28px;display:flex;align-items:center;gap:4px;pointer-events:auto;z-index:5;color:#a1a1aa"
-      composer.appendChild(dock)
-    }
-    dock.style.width = `${VOICE_SLOT}px`
-    dock.style.left = `${composerBase(composer)}px`
-    return dock
-  }
-
-  function findComposerForm() {
-    return document.querySelector('form[data-component="composer"]')
-  }
-
-  function resolveVisibleMountTarget() {
-    const submits = [...document.querySelectorAll('[data-action="composer-submit"]')].filter(isVisibleElement)
-    for (const submit of submits) {
-      const desktopSlot = submit.closest('[data-slot="composer-actions"]')
-      if (desktopSlot && isVisibleElement(desktopSlot)) {
-        let anchor = submit
-        while (anchor.parentElement && anchor.parentElement !== desktopSlot) anchor = anchor.parentElement
-        return { actions: desktopSlot, anchor, mobile: false }
-      }
-      const parent = submit.parentElement
-      if (!parent) continue
-      const alt = parent.querySelector('[data-action="composer-alternate-delivery"]')
-      return {
-        actions: parent,
-        anchor: alt && isVisibleElement(alt) ? alt : submit,
-        mobile: true,
-      }
-    }
-    const form = findComposerForm()
-    const actions = form?.querySelector('[data-slot="composer-actions"]')
-    if (form && isVisibleElement(actions)) {
-      return { actions, anchor: actions.querySelector('[data-action="composer-submit"]'), mobile: false }
-    }
-    // Rune Web's real bottom bar: #composer holds the native agent/model buttons.
-    const composer = document.getElementById("composer")
-    if (composer && isVisibleElement(composer)) {
-      if (isPhoneViewport()) {
-        return { actions: ensurePhoneDock(composer), anchor: null, mobile: true }
-      }
-      clearPhoneDock()
-      return { actions: ensureBarDock(composer), anchor: null, mobile: false }
-    }
-    clearPhoneDock()
-    return null
-  }
-
-  function findPrompt() {
-    const form = findComposerForm()
+  function findClassicPrompt() {
+    const form = document.querySelector('form[data-component="composer"]')
     if (form) {
       const editor = form.querySelector('[data-component="composer-editor"], [contenteditable="true"], textarea')
       if (editor) return editor
@@ -453,118 +469,92 @@
       const rect = element.getBoundingClientRect()
       return rect.width > 80 && rect.height > 10
     })
-    if (editables.length > 0) return editables[editables.length - 1]
-    const areas = [...document.querySelectorAll("textarea")].filter((element) => {
-      const rect = element.getBoundingClientRect()
-      return rect.width > 80 && rect.height > 10
-    })
-    return areas[areas.length - 1]
+    return editables[editables.length - 1] || null
   }
 
-  /** Rune Web has no editable DOM composer: send the dictation through the API. */
-  async function sendToApi(text) {
-    const stores = [sessionStorage, localStorage]
-    const keys = [
-      "opencode-rune.session-token",
-      "opencode-rune.pending-token",
-      "opencode-rune.signin",
-      "opencode-rune-signin",
-      "opencode-rune-server",
-    ]
-    const candidates = []
-    for (const store of stores) {
-      for (const key of keys) {
-        let raw
-        try {
-          raw = store.getItem(key)
-        } catch {
-          continue
-        }
-        if (!raw) continue
-        try {
-          const parsed = JSON.parse(raw)
-          if (typeof parsed === "string") candidates.push(parsed)
-          else if (parsed && typeof parsed === "object") {
-            for (const value of Object.values(parsed)) if (typeof value === "string") candidates.push(value)
-          }
-        } catch {
-          candidates.push(raw)
-        }
-      }
+  function focusRuneComposer() {
+    const ta = findRuneTextField()
+    if (ta) {
+      ta.removeAttribute("inert")
+      ta.focus()
     }
-    const auth = (secret) => ({ authorization: `Basic ${btoa(`opencode:${secret}`)}` })
-    let secret = null
-    for (const candidate of [...new Set(candidates.filter((v) => v.length > 8))]) {
-      try {
-        if ((await fetch("/api/info", { headers: auth(candidate) })).ok) {
-          secret = candidate
-          break
-        }
-      } catch {}
-    }
-    if (!secret) {
-      showPill("Session OpenCode introuvable — rouvre le lien de pairing", "error", 3200)
-      return false
-    }
-    let sessionID = ""
-    const match = `${location.pathname}${location.hash}`.match(/\/session\/([^/?#]+)/)
-    if (match) sessionID = decodeURIComponent(match[1])
-    if (!sessionID) {
-      try {
-        const list = await fetch("/api/session?limit=1&order=desc", { headers: auth(secret) })
-        if (list.ok) {
-          const payload = await list.json()
-          sessionID = (Array.isArray(payload) ? payload[0] : payload?.data?.[0])?.id || ""
-        }
-      } catch {}
-    }
-    if (!sessionID) {
-      showPill("Aucune session active pour la dictée", "error", 3200)
-      return false
-    }
-    const headers = { "content-type": "application/json", ...auth(secret) }
-    const url = `/api/session/${encodeURIComponent(sessionID)}/message`
-    try {
-      let res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ parts: [{ type: "text", text }] }),
-      })
-      if (!res.ok) res = await fetch(url, { method: "POST", headers, body: JSON.stringify({ text }) })
-      if (!res.ok) showPill(`Dictée non envoyée (${res.status})`, "error", 3200)
-      return res.ok
-    } catch {
-      showPill("Envoi de la dictée impossible", "error", 3200)
-      return false
-    }
+    const a11yButtons = [...document.querySelectorAll("[data-rune-a11y] button")]
+    const promptBtn = a11yButtons.find((b) => {
+      const label = (b.getAttribute("aria-label") || b.textContent || "").trim().toLowerCase()
+      return label === "prompt" || label.startsWith("prompt ")
+    })
+    if (promptBtn) promptBtn.click()
+    else document.getElementById("composer")?.click()
+  }
+
+  function formatWithLeadingSpace(existing, text) {
+    const clean = String(text ?? "").trim()
+    if (!clean) return ""
+    const needsLead = Boolean(existing && !/\s$/.test(existing))
+    return `${needsLead ? " " : ""}${clean} `
   }
 
   /**
-   * Rune Web's real text entry is a hidden 2px textarea. A trusted
-   * execCommand('insertText') on it is consumed by the WASM composer; a plain
-   * value+input event is not.
+   * Inserts text at the current cursor position in Rune Web's composer.
+   * Rune's bridge accepts ClipboardEvent('paste') on textarea[aria-label="Prompt"]
+   * and calls event.preventDefault() iff the paste was committed to WASM state.
    */
-  function insertIntoRune(text) {
-    const field = document.querySelector('textarea[aria-label="Text input"], input[aria-label="Text input"]')
-    if (!field) return sendToApi(text)
-    try {
-      field.removeAttribute("inert")
-      field.style.pointerEvents = "auto"
-      field.focus()
-      if (document.execCommand("insertText", false, text)) return true
-    } catch {}
-    return sendToApi(text)
+  async function insertIntoRune(rawText) {
+    const clean = String(rawText ?? "").trim()
+    if (!clean) return true
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      let field = findRuneTextField()
+      if (!field || attempt > 0) {
+        focusRuneComposer()
+        await sleep(attempt === 0 ? 40 : 80)
+        field = findRuneTextField()
+      }
+      if (!field) continue
+      try {
+        field.removeAttribute("inert")
+        field.style.pointerEvents = "auto"
+        field.focus()
+        const existingBeforeCursor =
+          typeof field.selectionStart === "number" ? field.value.slice(0, field.selectionStart) : field.value
+        const payload = formatWithLeadingSpace(existingBeforeCursor, clean)
+
+        const dt = new DataTransfer()
+        dt.setData("text/plain", payload)
+        const pasteEv = new ClipboardEvent("paste", {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        })
+        const accepted = !field.dispatchEvent(pasteEv)
+        if (accepted) return true
+      } catch {
+        // Retry on next attempt.
+      }
+      focusRuneComposer()
+      await sleep(70)
+    }
+    return false
   }
 
-  function insert(text) {
-    const prompt = findPrompt()
-    if (!prompt) return insertIntoRune(text)
+  function insertIntoClassicPrompt(prompt, rawText) {
+    const clean = String(rawText ?? "").trim()
+    if (!clean) return true
     prompt.focus()
     if (prompt.tagName === "TEXTAREA" || prompt.tagName === "INPUT") {
+      const start = typeof prompt.selectionStart === "number" ? prompt.selectionStart : prompt.value.length
+      const end = typeof prompt.selectionEnd === "number" ? prompt.selectionEnd : prompt.value.length
+      const before = prompt.value.slice(0, start)
+      const after = prompt.value.slice(end)
+      const payload = formatWithLeadingSpace(before, clean)
       const proto = prompt.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
       const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set
-      const next = `${prompt.value}${prompt.value && !prompt.value.endsWith(" ") ? " " : ""}${text}`
+      const next = `${before}${payload}${after}`
       setter ? setter.call(prompt, next) : (prompt.value = next)
+      const caret = start + payload.length
+      try {
+        prompt.setSelectionRange(caret, caret)
+      } catch {}
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
       return true
     }
@@ -576,68 +566,73 @@
       selection.removeAllRanges()
       selection.addRange(range)
     }
-    const ok = document.execCommand("insertText", false, text)
+    const payload = formatWithLeadingSpace(prompt.textContent ?? "", clean)
+    const ok = document.execCommand("insertText", false, payload)
     if (!ok) {
-      prompt.textContent = `${prompt.textContent ?? ""}${prompt.textContent && !prompt.textContent.endsWith(" ") ? " " : ""}${text}`
+      prompt.textContent = `${prompt.textContent ?? ""}${payload}`
       prompt.dispatchEvent(new Event("input", { bubbles: true }))
     }
     return true
   }
 
-  let mountedParent = null
-  function mountControl() {
-    const target = resolveVisibleMountTarget()
-    if (!target) return
+  let insertQueue = Promise.resolve(true)
 
-    const form = findComposerForm()
-    const runeComposer = document.getElementById("composer")
-    const dock =
-      form?.closest('[data-slot="composer-morph"], [data-component="session-composer-dock"]') ||
-      runeComposer ||
-      target.actions.closest('[data-slot="composer-morph"], [data-component="session-composer-dock"]') ||
-      form?.parentElement ||
-      target.actions.parentElement
-    if (dock && !dock.contains(pill)) {
-      if (getComputedStyle(dock).position === "static") dock.style.position = "relative"
-      dock.appendChild(pill)
-    }
-
-    if (target.mobile) {
-      button.dataset.kvMobile = "1"
-    } else {
-      delete button.dataset.kvMobile
-    }
-
-    if (mountedParent !== target.actions || !target.actions.contains(button)) {
-      const anchor = target.anchor && target.actions.contains(target.anchor) ? target.anchor : null
-      if (anchor) {
-        target.actions.insertBefore(button, anchor)
-      } else {
-        target.actions.appendChild(button)
+  function enqueueInsert(rawText) {
+    const text = String(rawText ?? "").trim()
+    if (!text) return Promise.resolve(true)
+    insertQueue = insertQueue.then(async () => {
+      const classic = findClassicPrompt()
+      if (classic) return insertIntoClassicPrompt(classic, text)
+      const ok = await insertIntoRune(text)
+      if (!ok) {
+        try {
+          await navigator.clipboard?.writeText(text)
+          setBarStatus("Prompt field not found — copied to clipboard", "error")
+        } catch {
+          setBarStatus(`Insert failed: ${text}`, "error")
+        }
       }
-      mountedParent = target.actions
-    }
+      return ok
+    })
+    return insertQueue
   }
 
-  const Engine = window.SpeechRecognition || window.webkitSpeechRecognition
+  // ---- STT Engines: Hex (default) + Web Speech API (fallback) -------------
+
+  const SpeechEngine = window.SpeechRecognition || window.webkitSpeechRecognition
   let recognition = null
-  let live = false
-  let committedInSession = ""
+  let mediaRecorder = null
+  let mediaStream = null
+  let recordedChunks = []
+  let hexTimer = null
+  let hexStartAt = 0
+  let webFinalBuffer = ""
+  let webInterimBuffer = ""
   let activeSeq = 0
   let restartTimer = null
-
-  function setLive(value) {
-    live = value
-    button.dataset.live = value ? "1" : "0"
-    button.setAttribute("aria-pressed", value ? "true" : "false")
-    syncLabels()
-    if (!value) hidePill()
-  }
 
   function clearRestartTimer() {
     if (restartTimer) {
       clearTimeout(restartTimer)
       restartTimer = null
+    }
+  }
+
+  function clearHexTimer() {
+    if (hexTimer) {
+      clearInterval(hexTimer)
+      hexTimer = null
+    }
+  }
+
+  function stopMediaStream() {
+    if (mediaStream) {
+      for (const track of mediaStream.getTracks()) {
+        try {
+          track.stop()
+        } catch {}
+      }
+      mediaStream = null
     }
   }
 
@@ -654,79 +649,314 @@
     } catch {}
   }
 
-  /** Mobile Android browsers often emit cumulative finals; strip already-inserted prefix. */
-  function extractDelta(transcript) {
-    const clean = String(transcript ?? "").trim()
-    if (!clean) return ""
-    if (committedInSession && clean.toLowerCase().startsWith(committedInSession.toLowerCase())) {
-      const suffix = clean.slice(committedInSession.length).trim()
-      committedInSession = clean
-      return suffix
+  function teardownHexRecorder() {
+    clearHexTimer()
+    const mr = mediaRecorder
+    mediaRecorder = null
+    if (mr) {
+      mr.ondataavailable = null
+      mr.onstop = null
+      mr.onerror = null
+      try {
+        if (mr.state !== "inactive") mr.stop()
+      } catch {}
     }
-    committedInSession = committedInSession ? `${committedInSession} ${clean}` : clean
-    return clean
+    recordedChunks = []
+    stopMediaStream()
   }
 
-  function start() {
-    if (!Engine) {
-      showPill("Web Speech API indisponible dans ce navigateur", "error", 2800)
+  /** Mobile Android browsers often emit cumulative finals; merge cleanly without duplicating. */
+  function appendWebFinal(transcript) {
+    const clean = String(transcript ?? "").trim()
+    if (!clean) return
+    if (webFinalBuffer && clean.toLowerCase().startsWith(webFinalBuffer.toLowerCase())) {
+      webFinalBuffer = clean
       return
     }
-    activeSeq += 1
-    const mySeq = activeSeq
-    teardownRecognition()
-    committedInSession = ""
-    const rec = new Engine()
-    rec.lang = currentLang
+    webFinalBuffer = webFinalBuffer ? `${webFinalBuffer} ${clean}` : clean
+  }
+
+  function currentWebBuffer() {
+    const f = webFinalBuffer.trim()
+    const i = webInterimBuffer.trim()
+    if (!f) return i
+    if (!i) return f
+    if (i.toLowerCase().startsWith(f.toLowerCase())) return i
+    return `${f} ${i}`
+  }
+
+  function startWebSpeech(mySeq) {
+    if (!SpeechEngine) {
+      recording = false
+      syncUI()
+      setBarStatus("Web Speech API unavailable in this browser", "error")
+      return
+    }
+    webFinalBuffer = ""
+    webInterimBuffer = ""
+    const rec = new SpeechEngine()
+    rec.lang = webSpeechLang()
     rec.continuous = true
     rec.interimResults = true
     rec.onresult = (event) => {
-      if (mySeq !== activeSeq || !live) return
+      if (mySeq !== activeSeq || !recording) return
       let interim = ""
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const result = event.results[index]
         const text = String(result[0]?.transcript ?? "").trim()
         if (!text) continue
         if (result.isFinal) {
-          const delta = extractDelta(text)
-          if (delta) insert(`${delta} `)
+          appendWebFinal(text)
         } else {
           interim = text
         }
       }
-      if (live && mySeq === activeSeq) {
-        showPill(interim || `Écoute (${shortLang(currentLang)})…`, "live")
+      webInterimBuffer = interim
+      if (recording && mySeq === activeSeq) {
+        const preview = currentWebBuffer()
+        setBarStatus(preview || `Listening Web (${shortLang(currentLang)})…`, "live")
       }
     }
     rec.onerror = (event) => {
       if (mySeq !== activeSeq) return
       if (event.error === "aborted" || event.error === "no-speech") return
-      const msg = event.error === "not-allowed" ? "Permission micro refusée" : `Erreur dictée : ${event.error}`
+      const msg = event.error === "not-allowed" ? "Microphone permission denied" : `Dictation error: ${event.error}`
       teardownRecognition()
-      setLive(false)
-      showPill(msg, "error", 3200)
+      recording = false
+      syncUI()
+      setBarStatus(msg, "error")
     }
     rec.onend = () => {
       if (mySeq !== activeSeq) return
       recognition = null
-      if (live) setLive(false)
+      // Browser Web Speech sometimes stops after silence; keep listening until user clicks Transcribe.
+      if (recording && panelOpen) {
+        try {
+          const nextRec = new SpeechEngine()
+          nextRec.lang = webSpeechLang()
+          nextRec.continuous = true
+          nextRec.interimResults = true
+          nextRec.onresult = rec.onresult
+          nextRec.onerror = rec.onerror
+          nextRec.onend = rec.onend
+          recognition = nextRec
+          nextRec.start()
+          return
+        } catch {
+          recording = false
+          syncUI()
+          setBarStatus(currentWebBuffer() || "Ready — click Dictate", "ready")
+        }
+      }
     }
     recognition = rec
     try {
       rec.start()
-      setLive(true)
-      showPill(`Écoute (${shortLang(currentLang)})…`, "live")
+      recording = true
+      syncUI()
+      setBarStatus(`Listening Web (${shortLang(currentLang)})…`, "live")
     } catch {
       teardownRecognition()
-      setLive(false)
-      showPill("Impossible de démarrer le micro", "error", 2800)
+      recording = false
+      syncUI()
+      setBarStatus("Could not start microphone", "error")
     }
   }
 
-  function stop() {
+  function formatDuration(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000))
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+    return `${m}:${String(s).padStart(2, "0")}`
+  }
+
+  function pickAudioMime() {
+    if (typeof MediaRecorder !== "function" || typeof MediaRecorder.isTypeSupported !== "function") return ""
+    for (const mime of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]) {
+      if (MediaRecorder.isTypeSupported(mime)) return mime
+    }
+    return ""
+  }
+
+  async function startHexCapture(mySeq) {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder !== "function") {
+      hexAvailable = false
+      syncUI()
+      startWebSpeech(mySeq)
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (mySeq !== activeSeq || !panelOpen) {
+        for (const t of stream.getTracks()) t.stop()
+        return
+      }
+      mediaStream = stream
+      recordedChunks = []
+      const mimeType = pickAudioMime()
+      const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+      mediaRecorder = mr
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data)
+      }
+      mr.onerror = () => {
+        if (mySeq !== activeSeq) return
+        teardownHexRecorder()
+        recording = false
+        syncUI()
+        setBarStatus("Microphone recording error", "error")
+      }
+      mr.start(250)
+      hexStartAt = Date.now()
+      recording = true
+      syncUI()
+      const updateTimer = () => {
+        if (!recording || mySeq !== activeSeq) return
+        setBarStatus(`Listening Hex (${shortLang(currentLang)})… ${formatDuration(Date.now() - hexStartAt)}`, "live")
+      }
+      updateTimer()
+      hexTimer = setInterval(updateTimer, 500)
+    } catch (err) {
+      if (mySeq !== activeSeq) return
+      teardownHexRecorder()
+      recording = false
+      syncUI()
+      const denied = err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
+      setBarStatus(denied ? "Microphone permission denied" : "Could not access microphone", "error")
+    }
+  }
+
+  async function startListening() {
+    if (busy) return
+    panelOpen = true
     activeSeq += 1
+    const mySeq = activeSeq
     teardownRecognition()
-    setLive(false)
+    teardownHexRecorder()
+    syncUI()
+
+    if (sttMode === "hex" && hexAvailable === null) {
+      setBarStatus("Checking Hex…", "busy")
+      await probeHex()
+      if (mySeq !== activeSeq || !panelOpen) return
+    }
+
+    if (effectiveSttEngine() === "hex") {
+      await startHexCapture(mySeq)
+    } else {
+      startWebSpeech(mySeq)
+    }
+  }
+
+  /**
+   * Stops listening, transcribes the captured speech (Hex or Web), injects it
+   * into the prompt at the cursor, and keeps the bar open in ready state.
+   */
+  async function transcribeAndInject() {
+    if (busy || !recording) return
+    activeSeq += 1
+    recording = false
+    clearHexTimer()
+
+    // --- Hex path ---
+    if (mediaRecorder) {
+      const mr = mediaRecorder
+      mediaRecorder = null
+      const mime = mr.mimeType || "audio/webm"
+
+      busy = true
+      syncUI()
+      setBarStatus(`Transcribing Hex (${shortLang(currentLang)})…`, "busy")
+
+      // Wait for onstop BEFORE reading recordedChunks so the final chunk is included!
+      await new Promise((resolve) => {
+        mr.onstop = () => resolve()
+        mr.onerror = () => resolve()
+        try {
+          if (mr.state !== "inactive") mr.stop()
+          else resolve()
+        } catch {
+          resolve()
+        }
+      })
+      stopMediaStream()
+
+      const chunks = recordedChunks
+      recordedChunks = []
+      const blob = new Blob(chunks, { type: mime })
+
+      if (blob.size < 200) {
+        busy = false
+        syncUI()
+        setBarStatus("No audio captured — click Dictate", "ready")
+        return
+      }
+
+      try {
+        const res = await fetch(`/__voice__/stt?lang=${encodeURIComponent(currentLang)}`, {
+          method: "POST",
+          headers: { "content-type": mime },
+          body: blob,
+        })
+        if (!res.ok) {
+          const detail = await res.text().catch(() => "")
+          if (res.status === 503 || res.status === 404 || res.status === 502) {
+            hexAvailable = false
+          }
+          throw new Error(`HTTP ${res.status} ${detail.slice(0, 80)}`)
+        }
+        const data = await res.json()
+        const text = String(data?.text ?? "").trim()
+        if (text) {
+          const ok = await enqueueInsert(text)
+          busy = false
+          syncUI()
+          if (ok) setBarStatus(`✓ Inserted: ${text}`, "ready")
+        } else {
+          busy = false
+          syncUI()
+          setBarStatus("No speech detected — click Dictate", "ready")
+        }
+      } catch (err) {
+        busy = false
+        syncUI()
+        setBarStatus(`Hex error (${err?.message || "failed"}) — click Dictate`, "error")
+      }
+      return
+    }
+
+    // --- Web Speech path ---
+    const captured = currentWebBuffer().trim()
+    webFinalBuffer = ""
+    webInterimBuffer = ""
+    teardownRecognition()
+
+    if (!captured) {
+      syncUI()
+      setBarStatus("No speech captured — click Dictate", "ready")
+      return
+    }
+
+    busy = true
+    syncUI()
+    setBarStatus("Inserting…", "busy")
+    const ok = await enqueueInsert(captured)
+    busy = false
+    syncUI()
+    if (ok) setBarStatus(`✓ Inserted: ${captured}`, "ready")
+  }
+
+  /** Closes Voice completely (triggered by clicking the main Mic button when open). */
+  function closeVoice() {
+    activeSeq += 1
+    panelOpen = false
+    recording = false
+    busy = false
+    webFinalBuffer = ""
+    webInterimBuffer = ""
+    teardownRecognition()
+    teardownHexRecorder()
+    syncUI()
   }
 
   function switchLanguage() {
@@ -734,35 +964,80 @@
     currentLang = LANGS[nextIdx]
     try {
       localStorage.setItem(LANG_KEY, currentLang)
-      localStorage.setItem(STREAM_LANG_KEY, currentLang)
     } catch {}
-    window.dispatchEvent(new CustomEvent("kpihx-voice-lang-change", { detail: currentLang }))
-    syncLabels()
-    if (live) {
-      activeSeq += 1
-      const mySeq = activeSeq
+    syncUI()
+    if (recording) {
+      const mySeq = ++activeSeq
       teardownRecognition()
-      showPill(`Bascule vers ${shortLang(currentLang)}…`, "live")
-      // Wait for Chromium to release the previous audio capture before reopening in new lang.
+      teardownHexRecorder()
+      recording = false
+      syncUI()
+      setBarStatus(`Switching to ${shortLang(currentLang)}…`, "busy")
       restartTimer = setTimeout(() => {
         restartTimer = null
-        if (live && mySeq === activeSeq) start()
+        if (panelOpen && mySeq === activeSeq) void startListening()
       }, 140)
-    } else {
-      showPill(`Langue dictée : ${currentLang}`, "info", 1400)
+    } else if (panelOpen) {
+      setBarStatus(`Language: ${shortLang(currentLang)} — click Dictate`, "ready")
     }
   }
 
+  async function switchSttMode() {
+    if (busy) return
+    const nextIdx = (STT_MODES.indexOf(sttMode) + 1) % STT_MODES.length
+    sttMode = STT_MODES[nextIdx]
+    try {
+      localStorage.setItem(STT_KEY, sttMode)
+    } catch {}
+    if (sttMode === "hex") {
+      await probeHex(true)
+    }
+    syncUI()
+    if (recording) {
+      const mySeq = ++activeSeq
+      teardownRecognition()
+      teardownHexRecorder()
+      recording = false
+      syncUI()
+      setBarStatus(`STT engine: ${effectiveSttEngine()}…`, "busy")
+      restartTimer = setTimeout(() => {
+        restartTimer = null
+        if (panelOpen && mySeq === activeSeq) void startListening()
+      }, 140)
+    } else if (panelOpen) {
+      const eng = effectiveSttEngine()
+      setBarStatus(
+        sttMode === "hex" && hexAvailable === false
+          ? "Hex unavailable — falling back to Web Speech"
+          : `STT engine: ${eng} — click Dictate`,
+        "ready",
+      )
+    }
+  }
+
+  // ---- Event listeners ----------------------------------------------------
+
+  pillAction.addEventListener("mousedown", (event) => event.preventDefault())
+  pillAction.addEventListener("click", (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (busy) return
+    if (recording) void transcribeAndInject()
+    else void startListening()
+  })
+
+  pillStt.addEventListener("mousedown", (event) => event.preventDefault())
+  pillStt.addEventListener("click", (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    void switchSttMode()
+  })
+
+  pillLang.addEventListener("mousedown", (event) => event.preventDefault())
   pillLang.addEventListener("click", (event) => {
     event.preventDefault()
     event.stopPropagation()
     switchLanguage()
-  })
-
-  pillStop.addEventListener("click", (event) => {
-    event.preventDefault()
-    event.stopPropagation()
-    stop()
   })
 
   button.addEventListener("mousedown", (event) => {
@@ -771,63 +1046,79 @@
   button.addEventListener("click", (event) => {
     event.preventDefault()
     event.stopPropagation()
-    live ? stop() : start()
+    if (panelOpen) closeVoice()
+    else void startListening()
   })
 
-  window.__kpihxVoiceInsert = insert
-  window.__kpihxVoiceState = () => ({ live, lang: currentLang, activeSeq, mobile: button.dataset.kvMobile === "1" })
+  window.__opencodeVoiceInsert = enqueueInsert
+  window.__opencodeVoiceState = () => ({
+    panelOpen,
+    recording,
+    busy,
+    lang: currentLang,
+    sttMode,
+    sttEngine: effectiveSttEngine(),
+    hexAvailable,
+    activeSeq,
+  })
 
   window.addEventListener("keydown", (event) => {
     if (event.altKey && event.key.toLowerCase() === "v") {
       event.preventDefault()
-      live ? stop() : start()
-    }
-  })
-  window.addEventListener("storage", (event) => {
-    if ((event.key === LANG_KEY || event.key === STREAM_LANG_KEY) && event.newValue && LANGS.includes(event.newValue)) {
-      if (event.newValue !== currentLang) {
-        currentLang = event.newValue
-        syncLabels()
-      }
+      if (panelOpen) closeVoice()
+      else void startListening()
     }
   })
 
-  let attachQueued = false
-  function scheduleMount() {
-    if (attachQueued) return
-    attachQueued = true
+  window.addEventListener("storage", (event) => {
+    if (event.key === LANG_KEY && event.newValue && LANGS.includes(event.newValue) && event.newValue !== currentLang) {
+      currentLang = event.newValue
+      syncUI()
+    }
+    if (event.key === STT_KEY && event.newValue && STT_MODES.includes(event.newValue) && event.newValue !== sttMode) {
+      sttMode = event.newValue
+      syncUI()
+    }
+  })
+
+  let positionQueued = false
+  function schedulePosition() {
+    if (positionQueued) return
+    positionQueued = true
     const run = () => {
-      attachQueued = false
-      mountControl()
+      positionQueued = false
+      positionOverlay()
     }
     if (!document.hidden && typeof requestAnimationFrame === "function") requestAnimationFrame(run)
     else setTimeout(run, 16)
   }
 
-  syncLabels()
-  mountControl()
-  window.addEventListener("resize", scheduleMount)
-  window.visualViewport?.addEventListener("resize", scheduleMount)
-  window.visualViewport?.addEventListener("scroll", scheduleMount)
-  document.addEventListener("focusin", scheduleMount)
-  document.addEventListener("focusout", scheduleMount)
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) scheduleMount()
-  })
-  const observer = new MutationObserver((records) => {
-    if (
-      records.every(
-        (r) =>
-          r.target === button ||
-          r.target === pill ||
-          button.contains(r.target) ||
-          pill.contains(r.target) ||
-          (typeof r.target?.closest === "function" && r.target.closest('[data-lens-bar="voice-phone"]')),
-      )
-    ) {
-      return
+  function isOwnNode(node) {
+    if (!node) return false
+    if (node === button || node === pill || button.contains(node) || pill.contains(node)) return true
+    if (typeof node.closest === "function" && (node.closest(`[${DOCK_ATTR}="${DOCK_VAL}"]`) || node.closest("[data-opencode-voice]"))) {
+      return true
     }
-    scheduleMount()
+    return false
+  }
+
+  syncUI()
+  positionOverlay()
+  void probeHex()
+
+  window.addEventListener("resize", schedulePosition, { passive: true })
+  window.addEventListener("scroll", schedulePosition, { capture: true, passive: true })
+  window.visualViewport?.addEventListener("resize", schedulePosition, { passive: true })
+  window.visualViewport?.addEventListener("scroll", schedulePosition, { passive: true })
+  document.addEventListener("focusin", schedulePosition)
+  document.addEventListener("focusout", schedulePosition)
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) schedulePosition()
+  })
+
+  const observer = new MutationObserver((records) => {
+    if (records.every((r) => isOwnNode(r.target))) return
+    schedulePosition()
   })
   observer.observe(document.documentElement, { childList: true, subtree: true })
 })()
