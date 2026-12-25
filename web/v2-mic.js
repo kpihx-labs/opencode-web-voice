@@ -512,14 +512,13 @@
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       let field = findRuneTextField()
-      if (!field || attempt > 0) {
+      if (!field || field.hasAttribute("inert") || document.activeElement !== field || attempt > 0) {
         focusRuneComposer()
-        await sleep(attempt === 0 ? 40 : 80)
+        await sleep(attempt === 0 ? 90 : 110)
         field = findRuneTextField()
       }
       if (!field) continue
       try {
-        field.removeAttribute("inert")
         field.style.pointerEvents = "auto"
         field.focus()
         const existingBeforeCursor =
@@ -539,7 +538,7 @@
         // Retry on next attempt.
       }
       focusRuneComposer()
-      await sleep(70)
+      await sleep(90)
     }
     return false
   }
