@@ -473,10 +473,17 @@
   }
 
   function focusRuneComposer() {
+    const textbox =
+      document.querySelector('[role="textbox"][aria-label="Prompt"]') ||
+      document.querySelector('[data-rune-a11y] [role="textbox"]')
+    if (textbox) {
+      textbox.click()
+      textbox.focus?.()
+    }
     const ta = findRuneTextField()
-    if (ta) {
-      ta.removeAttribute("inert")
+    if (ta && !ta.hasAttribute("inert")) {
       ta.focus()
+      return
     }
     const a11yButtons = [...document.querySelectorAll("[data-rune-a11y] button")]
     const promptBtn = a11yButtons.find((b) => {
@@ -484,7 +491,7 @@
       return label === "prompt" || label.startsWith("prompt ")
     })
     if (promptBtn) promptBtn.click()
-    else document.getElementById("composer")?.click()
+    else if (!textbox) document.getElementById("composer")?.click()
   }
 
   function formatWithLeadingSpace(existing, text) {
