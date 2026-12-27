@@ -6,7 +6,8 @@
  *   ResizeObserver, attribute MutationObserver, scroll, and visualViewport.
  * - Persistent Voice bar workflow (identical in both Hex and Web Speech modes):
  *     * Main Mic button: opens the bar & starts listening; clicking it again
- *       closes Voice completely.
+ *       while listening transcribes and inserts the captured speech (same as
+ *       "Transcribe"); clicking it when paused/idle closes Voice completely.
  *     * Bar action button ("Transcribe" while listening / "Dictate" when paused):
  *       stops listening, transcribes, inserts at the current cursor position in
  *       the prompt, and keeps the bar open in ready state so you can click
@@ -1052,7 +1053,9 @@
   button.addEventListener("click", (event) => {
     event.preventDefault()
     event.stopPropagation()
-    if (panelOpen) closeVoice()
+    if (busy) return
+    if (recording) void transcribeAndInject()
+    else if (panelOpen) closeVoice()
     else void startListening()
   })
 
@@ -1071,7 +1074,9 @@
   window.addEventListener("keydown", (event) => {
     if (event.altKey && event.key.toLowerCase() === "v") {
       event.preventDefault()
-      if (panelOpen) closeVoice()
+      if (busy) return
+      if (recording) void transcribeAndInject()
+      else if (panelOpen) closeVoice()
       else void startListening()
     }
   })
