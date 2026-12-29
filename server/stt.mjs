@@ -10,7 +10,6 @@ import { execFile as execFileCb } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -100,7 +99,7 @@ function parseHexJson(raw) {
 }
 
 export async function transcribeWithHex(audio, { mime = "audio/webm", lang = "" } = {}) {
-  const dir = join(tmpdir(), "opencode-web-voice");
+  const dir = join(process.env.TMPDIR || "/var/tmp", "opencode-web-voice");
   await mkdir(dir, { recursive: true });
   const ext = extFromMime(mime);
   const tmpPath = join(dir, `voice-${randomUUID()}.${ext}`);
