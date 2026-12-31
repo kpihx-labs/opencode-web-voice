@@ -1,7 +1,6 @@
 {
   "name": "@kpihx/opencode-web-voice",
   "version": "2.0.0",
-  "private": true,
   "type": "module",
   "description": "Voice dictation for the OpenCode 2 app: a composer pill that inserts Web Speech transcripts.",
   "exports": {
